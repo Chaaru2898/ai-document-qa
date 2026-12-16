@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Document Q&amp;A — Chaaru Prathikshaa</title>
+<style>
+  :root { --bg:#0f172a; --card:#ffffff; --ink:#1e293b; --muted:#64748b; --accent:#2563eb; --accent-dark:#1d4ed8; --line:#e2e8f0; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background:var(--bg); color:var(--ink); }
+  header { max-width:880px; margin:0 auto; padding:48px 20px 8px; color:#fff; }
+  header h1 { margin:0 0 8px; font-size:32px; letter-spacing:-.5px; }
+  header p { margin:0; color:#cbd5e1; line-height:1.55; max-width:680px; }
+  .badges { margin-top:14px; display:flex; flex-wrap:wrap; gap:8px; }
+  .badge { font-size:12px; font-weight:600; color:#bfdbfe; border:1px solid #334155; border-radius:999px; padding:4px 10px; }
+  main { max-width:880px; margin:0 auto; padding:20px; display:grid; gap:16px; }
+  .card { background:var(--card); border-radius:14px; padding:22px; box-shadow:0 10px 30px rgba(0,0,0,.25); }
+  .card h2 { margin:0 0 6px; font-size:17px; }
+  .card p.hint { margin:0 0 14px; color:var(--muted); font-size:14px; line-height:1.5; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  input[type=file], select, input[type=text] { font:inherit; font-size:15px; }
+  select, input[type=text] { flex:1; min-width:220px; padding:11px 12px; border:1px solid var(--line); border-radius:9px; }
+  button { font:inherit; font-weight:600; font-size:15px; background:var(--accent); color:#fff; border:0; border-radius:9px; padding:11px 20px; cursor:pointer; }
+  button:hover { background:var(--accent-dark); }
+  button:disabled { opacity:.55; cursor:wait; }
+  .status { margin-top:12px; font-size:14px; color:var(--muted); min-height:20px; }
+  .status.error { color:#b91c1c; }
+  .status.ok { color:#15803d; }
+  #answerBox { display:none; margin-top:16px; border-top:1px solid var(--line); padding-top:16px; }
+  #answer { font-size:16px; line-height:1.65; }
+  .mode { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.4px; text-transform:uppercase;
+          color:var(--accent-dark); background:#dbeafe; border-radius:6px; padding:3px 8px; margin-bottom:10px; }
+  .citation { border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:8px;
+              padding:10px 14px; margin-top:10px; font-size:14px; line-height:1.55; color:#334155; }
+  .citation .meta { font-size:12px; font-weight:700; color:var(--muted); margin-bottom:4px; }
+  footer { max-width:880px; margin:0 auto; padding:4px 20px 40px; color:#94a3b8; font-size:13px; line-height:1.6; }
+  footer a { color:#bfdbfe; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI Document Q&amp;A</h1>
+  <p>Upload a PDF or text document and ask questions about it. The backend chunks and embeds
+     the document (retrieval-augmented generation), retrieves the most relevant passages,
+     and answers with citations you can verify.</p>
+  <div class="badges">
+    <span class="badge">Java 17</span><span class="badge">Spring Boot 3</span>
+    <span class="badge">RAG pipeline</span><span class="badge">PostgreSQL / H2</span>
+    <span class="badge">Docker</span><span class="badge">JUnit tests</span>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>1. Upload a document</h2>
+    <p class="hint">PDF, .txt, or .md, up to 10 MB. It is split into overlapping chunks and embedded for search.</p>
+    <div class="row">
+      <input type="file" id="file" accept=".pdf,.txt,.md">
+      <button id="uploadBtn" onclick="upload()">Upload</button>
+    </div>
+    <div class="status" id="uploadStatus"></div>
+  </section>
+
+  <section class="card">
+    <h2>2. Ask a question</h2>
+    <p class="hint">Pick a document, ask in plain English, and check the cited passages behind the answer.</p>
+    <div class="row">
+      <select id="documents"></select>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input type="text" id="question" placeholder="e.g. What is the refund policy?"
+             onkeydown="if(event.key==='Enter') ask()">
+      <button id="askBtn" onclick="ask()">Ask</button>
+    </div>
+    <div class="status" id="askStatus"></div>
+    <div id="answerBox">
+      <span class="mode" id="answerMode"></span>
+      <div id="answer"></div>
+      <div id="citations"></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  Built by Chaaru Prathikshaa — Software Engineer, Java backend &amp; microservices.
+  Runs fully offline by default (local embeddings + extractive answers);
+  set <code>AI_API_KEY</code> to plug in an OpenAI-compatible provider for semantic embeddings and LLM answers.
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+
+async function loadDocuments(selectedId) {
+  const res = await fetch('/api/documents');
+  const docs = await res.json();
+  const select = $('documents');
+  select.innerHTML = docs.length
+    ? docs.map(d => `<option value="${d.id}">${escapeHtml(d.filename)} (${d.chunkCount} chunks)</option>`).join('')
+    : '<option value="">No documents yet — upload one above</option>';
+  if (selectedId) select.value = selectedId;
+}
+
+async function upload() {
+  const file = $('file').files[0];
+  const status = $('uploadStatus');
+  if (!file) { status.textContent = 'Choose a file first.'; status.className = 'status error'; return; }
+  $('uploadBtn').disabled = true;
+  status.className = 'status'; status.textContent = 'Uploading, chunking, embedding…';
+  try {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch('/api/documents', { method: 'POST', body: form });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.message || 'Upload failed');
+    status.className = 'status ok';
+    status.textContent = `Uploaded "${body.filename}" — ${body.chunkCount} chunks embedded (${body.embeddingModel}). Now ask a question below.`;
+    await loadDocuments(body.id);
+  } catch (e) {
+    status.className = 'status error'; status.textContent = e.message;
+  } finally { $('uploadBtn').disabled = false; }
+}
+
+async function ask() {
+  const id = $('documents').value;
+  const question = $('question').value.trim();
+  const status = $('askStatus');
+  if (!id) { status.textContent = 'Upload a document first.'; status.className = 'status error'; return; }
+  if (!question) { status.textContent = 'Type a question first.'; status.className = 'status error'; return; }
+  $('askBtn').disabled = true;
+  status.className = 'status'; status.textContent = 'Retrieving relevant passages…';
+  try {
+    const res = await fetch(`/api/documents/${id}/ask`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question })
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.message || 'Question failed');
+    status.textContent = '';
+    $('answerMode').textContent = body.answerMode === 'llm'
+      ? 'LLM answer · grounded in cited chunks'
+      : 'Extractive answer · quoted from the document';
+    $('answer').textContent = body.answer;
+    $('citations').innerHTML = body.citations.map(c =>
+      `<div class="citation"><div class="meta">Chunk ${c.chunkIndex} · relevance ${c.score.toFixed(3)}</div>${escapeHtml(c.excerpt)}</div>`
+    ).join('');
+    $('answerBox').style.display = 'block';
+  } catch (e) {
+    status.className = 'status error'; status.textContent = e.message;
+  } finally { $('askBtn').disabled = false; }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+loadDocuments();
+</script>
+</body>
+</html>
